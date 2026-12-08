@@ -740,7 +740,8 @@ def event_class(msg):
     if raw.startswith((FC_FAULT_PERSISTED + " ", FC_HARD_CLEARED + " ",
                        FC_RELAY_RECOVERED + " ")):
         return "notice"  # Persistence, acknowledgement or a still-latched fault.
-    if (raw == FC_POLL_ERROR + " Draw loop recovered"
+    if (raw in (FC_POLL_ERROR + " Draw loop recovered",
+                FC_PLUG_DOWN + " Plug communication recovered")
             or (raw in (code + " Poll recovered" for code in
                         (FC_POLL_ERROR, FC_SENSOR_DOWN, FC_PLUG_DOWN)))):
         return "ok"
@@ -3874,7 +3875,7 @@ def _notify_restart_fault():
 # archive. 0xx are alarms, 1xx are all-clears, so a mail rule can split
 # them without parsing subjects.
 FC_SENSOR_COMMS = "FC-001"
-FC_PLUG_COMMS = "FC-002"
+FC_PLUG_COMMS = "FC-002"  # Legacy latched communications fault.
 FC_UNDER_POWER = "FC-003"
 FC_OVER_POWER = "FC-004"
 FC_FAULT_UNSAVED = "FC-005"
@@ -4028,22 +4029,6 @@ def _without_code(msg):
     return msg
 
 
-def _draw_fault_code(watts, lo, hi):
-    """Which code a draw fault carries.
-
-    Mirrors _draw_fault_cause and must keep mirroring it: no reading is
-    a plug problem, anything else is judged against the live band. Under
-    covers "nothing is drawing at all", because a fan that never started
-    and a fan running weakly are the same class of problem to whoever
-    has to go and look at it.
-    """
-    if watts is None:
-        return FC_PLUG_COMMS
-    if watts > hi:
-        return FC_OVER_POWER
-    return FC_UNDER_POWER
-
-
 def _draw_fault_cause(watts, lo, hi):
     """Explain a draw fault in terms someone can act on.
 
@@ -4052,10 +4037,6 @@ def _draw_fault_cause(watts, lo, hi):
     It is user-editable in the dashboard, so a stored copy would drift -
     the same mistake this project has made about live settings before.
     """
-    if watts is None:
-        return ("The plug stopped answering, so no reading was available.\n"
-                "This is a plug or network problem rather than a fan "
-                "problem - the fan may well still be running.")
     if watts < 1.0:
         return ("The plug is switched on but nothing is drawing power, so "
                 "the fan did not start.\nLikely a failed motor, something "
@@ -4716,16 +4697,17 @@ def _off_draw_check(plug, gen=None):
         if elapsed < pg["watts_fault_seconds"]:
             return False
         # A cached OFF must not fault a legitimate external ON transition.
+        _off_draw_since = None
         actual = _fan_status(plug) if plug is not None else None
-        if actual is not False:
-            if actual is True:
-                with _fault_lock, _state_lock:
-                    message = _adopt_relay_locked(True, time.time())
-            else:
-                message = None
-            _off_draw_since = None
+        if actual is True:
+            with _fault_lock, _state_lock:
+                message = _adopt_relay_locked(True, time.time())
             if message:
                 _log(message)
+            return False
+        if actual is not False:
+            raise PlugError("Plug relay state unavailable")
+        if age + (time.monotonic() - mono) > WATTS_STALE:
             return False
         now = time.time()
         msg = "%s OFF but drawing %g W for %ds" % (FC_OFF_DRAW, w, int(elapsed))
@@ -4733,7 +4715,6 @@ def _off_draw_check(plug, gen=None):
                  attempted_at=now, delivered_at=None,
                  relay_retry={"attempts": 0, "phase": "first"})
         _store_fault(f)
-        _off_draw_since = None
     _log(msg)
     try:
         _enforce_stop(plug, gen)
@@ -4742,8 +4723,11 @@ def _off_draw_check(plug, gen=None):
     return True
 
 
-def _draw_check(plug, gen=None):
+def _draw_check(plug, gen=None, sample_ok=True):
     """Fault the fan if it runs outside its expected draw for long enough.
+
+    A failed plug read breaks the timing window even if cached watts are
+    still fresh enough to display. A standing fault still needs enforcement.
 
     Force on takes precedence: it is how a repaired fan gets tested, so
     the detector stands down there rather than fighting it.
@@ -4758,13 +4742,15 @@ def _draw_check(plug, gen=None):
     commanding the wrong plug is not the same as not faulting because of
     it.
     """
-    if _off_draw_check(plug, gen):
+    if sample_ok and _off_draw_check(plug, gen):
         return
-    global _oob_since, _oob_generation, _oob_monotonic, _draw_grace
+    global _oob_since, _oob_generation, _oob_monotonic, _draw_grace, _off_draw_since
     external_stop, external_msg = False, None
     with _act_lock:
         if _stale_client(gen):
             return
+        if not sample_ok:
+            _oob_since = _off_draw_since = None
         # In the same hold as the check: a save landing between them
         # would leave the timer in the state this is guarding against.
         if gen is not None and _oob_generation != gen:
@@ -4804,7 +4790,7 @@ def _draw_check(plug, gen=None):
         else:
             standing = False
             pg = CFG["plug"]
-            if not pg.get("watts_enabled"):
+            if not sample_ok or not pg.get("watts_enabled"):
                 _oob_since = None
                 return
             now = time.time()
@@ -4828,15 +4814,9 @@ def _draw_check(plug, gen=None):
             if fan is not True or mono <= _draw_grace[1]:
                 _oob_since = None
                 return
-            # Freshness is judged here, not taken from the cached value:
-            # when the plug stops answering, STATE keeps the last good
-            # reading and would otherwise look healthy for as long as
-            # the outage lasted. No reading is out of band, since an
-            # unanswering plug is what this catches.
-            if watt_age is None or watt_age > WATTS_STALE:
-                w = None
             lo, hi = float(pg["watts_min"]), float(pg["watts_max"])
-            if w is not None and lo <= w <= hi:
+            if (watt_age is None or watt_age > WATTS_STALE or w is None
+                    or not _finite(w) or w < 0 or lo <= w <= hi):
                 _oob_since = None
                 return
             if _oob_since is None:
@@ -4854,24 +4834,26 @@ def _draw_check(plug, gen=None):
             # Cached relay state can outlive an external stop when the
             # fault delay is shorter than the independent relay cadence.
             # Confirm under the same actuation hold as the fault decision.
-            # Unknown is NOT off: failed confirmation cannot disable the
-            # existing fail-closed draw/comms protection.
+            # If the relay cannot be read, report lost communication and
+            # start a new draw window when measurements return.
+            _oob_since = None
             actual = _fan_status(plug) if plug is not None else None
             if actual is False:
                 with _fault_lock, _state_lock:
                     external_msg = _adopt_relay_locked(False, time.time())
-                _oob_since = None
                 external_stop = True
-            else:
-                reading = "no reading" if w is None else ("%g W" % w)
-                code = _draw_fault_code(w, lo, hi)
+            elif actual is not True:
+                raise PlugError("Plug relay state unavailable")
+            elif watt_age + (time.monotonic() - mono) <= WATTS_STALE:
+                code = FC_OVER_POWER if w > hi else FC_UNDER_POWER
                 # Same token in activity log, dashboard, email and disk.
-                msg = ("%s Draw fault - %s outside %g-%g W for %ds"
-                       % (code, reading, lo, hi, int(elapsed)))
+                msg = ("%s Draw fault - %g W outside %g-%g W for %ds"
+                       % (code, w, lo, hi, int(elapsed)))
                 f = {"at": now, "msg": msg, "stopped": False, "code": code,
                      "attempted_at": now, "delivered_at": None}
                 prev = _store_fault(f, stop_plug=plug, gen=gen)
-                _oob_since = None
+            else:
+                return
 
     # Out of the hold. _enforce_stop takes _act_lock itself, and the
     # log, the email and the fault-stop confirmation are all things that
@@ -4921,24 +4903,14 @@ def _draw_check(plug, gen=None):
             confirmed = bool(_enforce_stop(plug, gen, verify_only=True))
         except Exception:           # pragma: no cover - belt and braces
             confirmed = False
-        code = f.get("code") or _draw_fault_code(w, lo, hi)
-        titles = {FC_PLUG_COMMS: "Plug Communications Fault",
-                  FC_UNDER_POWER: "Hard Fault - Under Power",
+        titles = {FC_UNDER_POWER: "Hard Fault - Under Power",
                   FC_OVER_POWER: "Hard Fault - Over Power"}
         causes = {
-            FC_PLUG_COMMS: ["Plug offline or rebooting",
-                            "Wi-Fi or network connectivity",
-                            "Plug power lost"],
-            # FC-003 covers nothing drawing at all AND drawing but
-            # not enough. _draw_fault_cause already tells them apart in
-            # prose; the causes have to agree with the sentence above
-            # them, or the message contradicts itself the way FC-002
-            # once did.
             FC_UNDER_POWER: (["Fan failed to start",
                               "Fan unplugged or disconnected",
                               "Plug relay not actually closing",
                               "Failed motor"]
-                             if (w is not None and w < 1.0) else
+                             if w < 1.0 else
                              ["Obstruction slowing the fan",
                               "Seized or dragging bearing",
                               "Failed capacitor",
@@ -4956,20 +4928,13 @@ def _draw_check(plug, gen=None):
                    # blocked from automatic running either way, which is
                    # the part that is certainly true.
                    "Fan stopped" if confirmed else "Fan fault latched",
-                   "plug not answering" if w is None
-                   else "under power %g W" % w if code == FC_UNDER_POWER
+                   "under power %g W" % w if code == FC_UNDER_POWER
                    else "over power %g W" % w),
                 _alert_body(
                     code, titles[code], raised_at,
                     _draw_fault_cause(w, lo, hi),
                     [("Expected range", "%g - %g W" % (lo, hi)),
-                     ("Actual reading",
-                      "no reading" if w is None else "%g W" % w),
-                     # From the RESULT, not from the code. A silent
-                     # plug usually means an unconfirmed stop, but not
-                     # always - it can answer a switch while its power
-                     # reading is stale - and a plug that reads fine can
-                     # still refuse the command.
+                     ("Actual reading", "%g W" % w),
                      ("Action taken",
                       "Plug switched off, fault latched" if confirmed else
                       "Stop commanded, NOT confirmed - fault latched"),
@@ -5052,8 +5017,8 @@ def watts_loop():
 
     Draw is read here rather than in tick() because the Protect bootstrap
     is the expensive call: tying watts to poll_seconds left the reading up
-    to 30s stale while the UI refreshed every 5s. Errors are swallowed so
-    a plug hiccup cannot overwrite the control loop's error.
+    to 30s stale while the UI refreshed every 5s. Plug failures are
+    reported independently of the control loop's error.
     Relay checks only supplement the normal loop when state is unknown or
     normal observations stop. Meter success is not required for that fallback,
     so a sensor outage cannot hide an already-running fan.
@@ -5077,7 +5042,7 @@ def watts_loop():
         try:
             _retry_fault_persist()
         except Exception as e:
-            issue = "fault retry: %s" % type(e).__name__
+            issue = (FC_POLL_ERROR, "fault retry: %s" % type(e).__name__)
         plug = None
         gen = None
         relay_fallback = False
@@ -5096,9 +5061,11 @@ def watts_loop():
             if relay_fallback:
                 _refresh_relay(plug, gen, poll=True)
         except Exception as e:
-            relay_issue = "%s: %s" % (relay_phase, _plug_issue(e))
+            code = FC_PLUG_DOWN if isinstance(e, PlugError) else FC_POLL_ERROR
+            relay_issue = (code, "%s: %s" % (relay_phase, _plug_issue(e)))
         # A power-only success cannot announce recovery of a relay failure.
         issue = issue or relay_issue
+        sample_ok = False
         try:
             if plug is None:
                 raise PlugError("No plug client available")
@@ -5119,14 +5086,15 @@ def watts_loop():
                 with _state_lock:
                     STATE["watts"] = w
                     _stamp_elapsed_locked("watts_at", acquired_wall, acquired_mono)
+                sample_ok = w is not None
+                if not sample_ok and CFG["plug"].get("watts_enabled"):
+                    issue = issue or (FC_PLUG_DOWN, "power read: no valid wattage")
         except Exception as e:
             # Left for the staleness check rather than cleared here: one
             # missed request should not blank a valid reading, but a
             # stale one must never be presented as current.
-            issue = issue or "power read: %s" % _plug_issue(e)
-        # Outside the read, so losing the plug still reaches the detector.
-        # Inside, a failed power_w() jumped straight to except and the
-        # out-of-band timer never started.
+            code = FC_PLUG_DOWN if isinstance(e, PlugError) else FC_POLL_ERROR
+            issue = issue or (code, "power read: %s" % _plug_issue(e))
         try:
             if (plug is not None
                     and CFG["control"]["mode"] == "on"):
@@ -5136,24 +5104,29 @@ def watts_loop():
                 # while the mode says otherwise.
                 _force_on(plug, gen)
         except Exception as e:
-            issue = issue or "Force on: %s" % _plug_issue(e)
-        # Called even in Force on, where it stands down and clears the
-        # out-of-band timer. Skipping it there would leave a stale start
-        # time to resume from and could fault the fan early on the way out.
+            code = FC_PLUG_DOWN if isinstance(e, PlugError) else FC_POLL_ERROR
+            issue = issue or (code, "Force on: %s" % _plug_issue(e))
+        # Discard pre-outage draw evidence but continue enforcing any
+        # standing fault even when the latest read failed.
         try:
-            _draw_check(plug, gen)
+            _draw_check(plug, gen, sample_ok and relay_issue is None)
         except Exception as e:
-            issue = issue or "draw check: %s" % _plug_issue(e)
+            code = FC_PLUG_DOWN if isinstance(e, PlugError) else FC_POLL_ERROR
+            issue = issue or (code, "draw check: %s" % _plug_issue(e))
         with _state_lock:
             _stamp_elapsed_locked("draw_loop_at")
-            STATE["draw_loop_error"] = issue
+            STATE["draw_loop_error"] = issue[1] if issue else None
         if issue != last_issue:
             if issue:
                 if last_issue is None:
                     issue_since = time.time()
-                _log("%s Draw loop error - %s" % (FC_POLL_ERROR, issue))
+                code, detail = issue
+                label = "Plug communication failed" if code == FC_PLUG_DOWN else "Draw loop error"
+                _log("%s %s - %s" % (code, label, detail))
             elif last_issue:
-                _log("%s Draw loop recovered" % FC_POLL_ERROR)
+                code = last_issue[0]
+                label = "Plug communication recovered" if code == FC_PLUG_DOWN else "Draw loop recovered"
+                _log("%s %s" % (code, label))
                 _queue_unifi_recovery(issue_since)
                 issue_since = None
             last_issue = issue

@@ -104,10 +104,12 @@ The fail-safe is disabled in Manual and unnecessary in Force on.
 
 ## Draw faults
 
-With `watts_enabled` on, the running fan must continuously report a fresh
-reading inside `watts_min` to `watts_max`. A reading inside the band resets
-the fault timer. Remaining outside it for `watts_fault_seconds` stops the fan
-and stores a fault.
+With `watts_enabled` on, fresh readings outside `watts_min` to `watts_max` for
+`watts_fault_seconds` raise a draw fault after the relay is confirmed ON.
+An in-band reading, failed plug read or stale wattage resets the timer.
+An AP or switch outage produces a communication warning (FC-202) that
+clears when readings resume. Fresh out-of-band readings after recovery
+start a new timing window.
 
 The fault survives restart and blocks Auto until acknowledged. If an ordinary
 draw-fault stop is not confirmed, it is retried. OFF-but-drawing faults use

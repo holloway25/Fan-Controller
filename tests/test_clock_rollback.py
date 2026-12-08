@@ -77,7 +77,8 @@ def test_expired_power_is_unknown_after_clock_rollback():
         C._draw_check(p)
         mono[0] += 30
         C._draw_check(p)
-        assert C.STATE['fault'] and p.commands == [False]
+        assert C.STATE['fault'] is None and p.commands == []
+        assert C._oob_since is None
 
 
 def test_meter_failures_after_rollback_expire_last_successful_acquisition():
@@ -106,9 +107,13 @@ def test_meter_failures_after_rollback_expire_last_successful_acquisition():
          patch.object(C.time,'monotonic',lambda:mono[0]), patch.object(C.time,'sleep',sleep):
         try: C.watts_loop()
         except StopIteration: pass
-        assert C.STATE['fault'] and p.commands == [False]
-        assert C.app.test_client().get('/api/state').get_json()['watts'] is None
-        assert C.app.test_client().get('/api/state').get_json()['draw_loop_age'] == 5
+        assert C.STATE['fault'] is None and p.commands == []
+        state = C.app.test_client().get('/api/state').get_json()
+        assert state['watts'] is None
+        assert state['draw_loop_error']
+        assert state['draw_loop_age'] == 5
+        assert any(e['msg'].startswith('FC-202 Plug communication failed')
+                   for e in state['events'])
 
 
 def test_never_read_startup_age_survives_rollback_and_restart():

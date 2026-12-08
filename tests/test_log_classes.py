@@ -38,6 +38,8 @@ CASES = [
     ("FC-200 Poll recovered", "ok"),
     ("FC-201 Poll recovered", "ok"),
     ("FC-202 Poll recovered", "ok"),
+    ("FC-202 Plug communication recovered", "ok"),
+    ("FC-202 Plug communication failed - power read: PlugError", "fault"),
     ("FC-200 Draw loop error - power read: PlugError", "fault"),
     ("FC-202 Plug unreachable", "fault"),
     ("FC-201 Poll recovered but failed again", "fault"),

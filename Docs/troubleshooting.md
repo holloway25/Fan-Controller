@@ -137,8 +137,9 @@ ventilation fan expected to draw tens of watts should remain well above it.
 
 ### Fan stopped with a draw fault
 
-The measured draw remained missing or outside `watts_min` to `watts_max`
-for `watts_fault_seconds`.
+For FC-003 or FC-004, measured draw was outside `watts_min` to `watts_max`
+for `watts_fault_seconds` and the relay was confirmed ON. Failed plug reads
+during an AP or switch restart appear as FC-202 and recover automatically.
 
 1. Confirm the configured band matches the actual fan and selected speed.
 2. Inspect the plug and fan.

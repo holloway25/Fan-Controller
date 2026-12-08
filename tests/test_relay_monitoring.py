@@ -145,7 +145,7 @@ def test_relay_read_and_adoption_hold_actuation_lock():
     assert C.STATE["fan"] is True
 
 
-def test_power_failure_still_refreshes_relay_and_reaches_fault_detector():
+def test_power_failure_still_refreshes_relay_without_latching():
     C = setup()
     C.START_TIME = C.time.time() - 1000
     class MissingMeter(Plug):
@@ -165,8 +165,11 @@ def test_power_failure_still_refreshes_relay_and_reaches_fault_detector():
         pass
     finally:
         C.time.sleep = real_sleep
-    assert plug.commands == [False]
-    assert C.STATE["fault"] is not None
+    assert plug.reads == 1 and C.STATE["fan"] is True
+    assert plug.commands == []
+    assert C.STATE["fault"] is None
+    assert C.STATE["draw_loop_error"]
+    assert C._oob_since is None
 
 
 def test_reconfigured_meter_read_is_discarded_before_state_commit():

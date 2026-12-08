@@ -94,19 +94,18 @@ def test_a_cold_start_is_informational_not_a_failure():
 
 def test_draw_fault_classification_and_causes():
     """Each reading carries the right code and actionable explanation."""
-    C = harness.load()
     cases = (
-        (None, 15.0, 22.0, C.FC_PLUG_COMMS, "plug"),
-        (0.0, 15.0, 22.0, C.FC_UNDER_POWER, "did not start"),
-        (8.2, 15.0, 22.0, C.FC_UNDER_POWER, "running weakly"),
-        (27.6, 15.0, 22.0, C.FC_OVER_POWER, "more power"),
+        (0.0, 15.0, 22.0, "FC-003", "did not start"),
+        (8.2, 15.0, 22.0, "FC-003", "running weakly"),
+        (27.6, 15.0, 22.0, "FC-004", "more power"),
+        (27.6, 30.0, 40.0, "FC-003", "running weakly"),
     )
     for reading, lo, hi, code, text in cases:
-        assert C._draw_fault_code(reading, lo, hi) == code, reading
+        C = harness.load()
+        E.wire(C)
+        assert E.raise_draw_fault(C, reading, lo, hi)["code"] == code, reading
         cause = C._draw_fault_cause(reading, lo, hi)
         assert text in cause.lower(), (reading, cause)
-    # A dashboard change to the band must change classification.
-    assert C._draw_fault_code(27.6, 15.0, 30.0) == C.FC_UNDER_POWER
     return "draw classification and causes"
 # ------------------------------------------------------ attached to the fault
 
@@ -126,17 +125,6 @@ def test_the_activity_log_carries_the_code():
     f = E.raise_draw_fault(C, 0.0)
     assert f["msg"].startswith(C.FC_UNDER_POWER), f["msg"]
     return "code leads the log line"
-
-
-def test_a_silent_plug_raises_fc002_end_to_end():
-    C = harness.load()
-    sent = E.wire(C)
-    f = E.raise_draw_fault(C, None)
-    assert f.get("code") == C.FC_PLUG_COMMS, f
-    subject, body = sent[0]
-    assert subject.startswith(C.FC_PLUG_COMMS), subject
-    assert C.FC_PLUG_COMMS in body, body[:120]
-    return "FC-002 in the fault, the subject and the body"
 
 
 # ------------------------------------------------------------ the subjects

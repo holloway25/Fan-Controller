@@ -274,10 +274,8 @@ def test_a_string_watt_value_is_accepted():
 def test_zero_watts_is_a_reading_and_not_a_miss():
     """0.0 and None mean different things to the fault detector.
 
-    Out of band includes 0 W; no reading at all is a separate case that
-    also counts as out of band but for a different reason. Collapsing
-    zero into None would make an unreachable plug and a stopped fan
-    indistinguishable.
+    Zero is a real measurement and can establish under-draw when the
+    relay is ON. Missing wattage cannot establish a draw fault.
     """
     p = plug({"StatusSNS": {"ENERGY": {"Power": 0}}})
     v = p.power_w()

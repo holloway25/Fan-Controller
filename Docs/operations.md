@@ -7,7 +7,7 @@ For software-only development against a fake Tasmota plug, see the
 
 ### UniFi update context
 
-After an FC-200 draw-loop or poll error recovers, an independent read-only worker
+After a draw-loop or poll error recovers, an independent read-only worker
 checks UniFi for update evidence. It does not poll update status continuously.
 A silent startup baseline records installed Protect, Network, console OS and
 selected Air Sensor firmware versions. After recovery, completed and dated update
@@ -32,7 +32,7 @@ unknown. There is no backfill of old activity or raw UniFi event messages.
 The worker uses its own session and bounded request worker outside control and
 actuation locks. Recovery requests coalesce; no extra request runs on the control
 thread. Update context sends no email, changes no UniFi settings, and never
-suppresses `FC-200`/`FC-201` errors, recoveries or safety protection.
+suppresses polling errors, recoveries or safety protection.
 `FC-303` and `FC-304` entries use the neutral activity colour. If a clock rollback
 invalidates the history window, history queries are skipped; independently
 observed version and uptime changes are still reported, with uncertain timing.

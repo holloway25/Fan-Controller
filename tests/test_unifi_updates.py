@@ -487,7 +487,7 @@ def test_real_poll_and_meter_recovery_queue_context_without_fetching_it():
     C.time.sleep = sleep
     C.watts_loop()
     assert C._unifi_update_pending is not None and len(reads) == 2
-    assert any(e['msg'] == 'FC-200 Draw loop recovered' for e in C.STATE['events'])
+    assert any(e['msg'] == 'FC-202 Plug communication recovered' for e in C.STATE['events'])
 
 
 if __name__ == '__main__':

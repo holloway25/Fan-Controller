@@ -266,8 +266,10 @@ def test_relay_failure_recovers_only_after_a_successful_relay_read():
     p = Meter(C, fail_first=True)
     C._client_snapshot = lambda: (None,p,C._cfg_generation)
     run_loop(C,seconds=35)
-    errors = [e for e in C.STATE['events'] if 'Draw loop error' in e['msg']]
-    recovered = [e for e in C.STATE['events'] if 'Draw loop recovered' in e['msg']]
+    errors = [e for e in C.STATE['events']
+              if e['msg'].startswith('FC-202 Plug communication failed')]
+    recovered = [e for e in C.STATE['events']
+                 if e['msg'] == 'FC-202 Plug communication recovered']
     assert len(errors) == len(recovered) == 1
     assert 'ReadTimeout, 12.00s' in errors[0]['msg']
     assert 'unsafe device message' not in errors[0]['msg']
@@ -406,7 +408,7 @@ def test_interlocked_modes_still_read_sensor_and_preserve_stop_promise():
         assert C.STATE['fan'] is None
 
 
-def test_running_or_unreachable_relay_still_latches_real_draw_fault():
+def test_running_relay_is_required_to_latch_real_draw_fault():
     for reachable in (True,False):
         C = harness.load()
         C.CFG['control']['mode'] = 'auto'
@@ -435,10 +437,81 @@ def test_running_or_unreachable_relay_still_latches_real_draw_fault():
             def power_w(self):
                 return 0
         plug = Plug()
-        C._draw_check(plug,C._cfg_generation)
-        assert C.STATE['fault']['code'] == C.FC_UNDER_POWER
-        assert plug.commands == [False]
-        assert C.STATE['fault']['stopped'] is reachable
+        if reachable:
+            C._draw_check(plug, C._cfg_generation)
+            assert C.STATE['fault']['code'] == C.FC_UNDER_POWER
+            assert plug.commands == [False]
+            assert C.STATE['fault']['stopped'] is True
+        else:
+            try:
+                C._draw_check(plug, C._cfg_generation)
+            except C.PlugError:
+                pass
+            else:
+                raise AssertionError('Failed relay confirmation was not reported')
+            assert C.STATE['fault'] is None
+            assert C._oob_since is None
+            assert plug.commands == []
+
+
+def test_running_fan_recovers_from_plug_outage_then_detects_real_bad_draw():
+    for failed_read in ('timeout', 'missing wattage'):
+        C = harness.load()
+        C.CFG['control']['mode'] = 'auto'
+        C.CFG['plug'].update(watts_enabled=True, watts_min=19, watts_max=27,
+                             watts_fault_seconds=30)
+        C.STATE.update(fan=True, changed_at=900)
+        C._notify = lambda *args, **kwargs: None
+
+        class RunningPlug:
+            on = True
+            commands = []
+
+            def state(self):
+                if failed_read == 'timeout' and 1025 <= C.time.time() < 1120:
+                    raise C.PlugError('Offline', reason='Timeout', elapsed=12)
+                return self.on
+
+            def power_w(self):
+                now = C.time.time()
+                if 1025 <= now < 1120:
+                    if failed_read == 'timeout':
+                        raise C.PlugError('Offline', reason='Timeout', elapsed=12)
+                    return None
+                if not self.on:
+                    return 0
+                return 23 if now < 1015 or 1130 <= now < 1140 else 35
+
+            def set(self, on):
+                self.commands.append((C.time.time(), on))
+                self.on = on
+
+        plug = RunningPlug()
+        gen = C._cfg_generation
+        C._client_snapshot = lambda: (None, plug, gen)
+
+        def check(now):
+            if now == 1030:
+                assert C.STATE['draw_loop_error']
+                assert C._oob_since is None
+            if now <= 1170:
+                assert C.STATE['fault'] is None and C.load_fault() is None
+                assert plug.on and plug.commands == []
+            if now == 1125:
+                # A pre-outage high reading cannot shorten the new timer.
+                assert C._oob_since == 1120
+            if now == 1135:
+                assert C.STATE['draw_loop_error'] is None
+                assert C._oob_since is None
+
+        run_loop(C, seconds=180, advance=check)
+        assert plug.commands == [(1170, False)]
+        assert C.STATE['fault']['code'] == C.FC_OVER_POWER
+        assert C.STATE['fault']['stopped'] is True
+        messages = [e['msg'] for e in C.STATE['events']]
+        assert any(m.startswith('FC-202 Plug communication failed') for m in messages)
+        assert messages.count('FC-202 Plug communication recovered') == 1
+        assert not any(m.startswith('FC-002') for m in messages)
 
 
 if __name__ == '__main__':

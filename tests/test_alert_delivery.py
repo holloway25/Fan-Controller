@@ -220,24 +220,17 @@ def test_restart_notice_stays_silent_with_no_fault():
 
 # ------------------------------------------------------------- cause
 
-def test_the_cause_text_distinguishes_the_four_cases():
-    """Someone reading this at 2am needs to know where to go.
-
-    "not drawing" and "plug not answering" send a person to different
-    places with different tools, so they must not read alike.
-    """
+def test_the_cause_text_distinguishes_zero_low_and_high_draw():
     C = harness.load()
-    no_read = C._draw_fault_cause(None, 20.0, 27.0).lower()
     dead = C._draw_fault_cause(0.0, 20.0, 27.0).lower()
     weak = C._draw_fault_cause(12.0, 20.0, 27.0).lower()
     high = C._draw_fault_cause(40.0, 20.0, 27.0).lower()
 
-    assert "plug" in no_read and "network" in no_read
     assert "not start" in dead or "did not start" in dead
     assert "less" in weak or "weakly" in weak
     assert "band" in high, "the stale-band false positive is not mentioned"
-    assert len({no_read, dead, weak, high}) == 4, "cases read alike"
-    return "four distinct explanations"
+    assert len({dead, weak, high}) == 3, "cases read alike"
+    return "three distinct explanations"
 
 
 def test_high_draw_names_its_own_false_positive():

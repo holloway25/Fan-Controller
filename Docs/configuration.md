@@ -80,9 +80,13 @@ verification only when the configured hostname matches the certificate.
 speeds rather than copying its nameplate rating.
 
 Power monitoring is off by default. The dashboard still shows power and its
-relationship to the configured band. When monitoring is enabled, a missing,
-stale, low or high reading starts the fault timer while the relay is on. A
-healthy reading resets the timer.
+relationship to the configured band. When monitoring is enabled, a fresh
+out-of-band reading starts the fault timer while the relay is ON. A healthy
+reading or a gap in valid measurements resets the timer. The controller
+confirms the relay is still ON before latching the fault.
+
+Failed plug reads appear as FC-202. The controller keeps polling and the
+communication warning clears automatically when reads succeed.
 When the relay reports OFF, fresh readings above `watts_off_max` must persist
 for `watts_fault_seconds`, after a five-second stop-settling allowance, to raise
 FC-007. The current OFF state is checked again before faulting. Standby draw
@@ -170,7 +174,7 @@ alerts.
 | Code | Meaning |
 |---|---|
 | `FC-001` | Readings stopped and Auto fail-safe ventilation was attempted or already running |
-| `FC-002` | Draw fault raised with no plug reading |
+| `FC-002` | Legacy latched fault for missing plug readings |
 | `FC-003` | Draw fault raised below the configured band |
 | `FC-004` | Draw fault raised above the configured band |
 | `FC-005` | A fault could not be saved |
@@ -184,7 +188,7 @@ alerts.
 | `FC-103` | OFF and low draw confirmed after a relay-release fault; acknowledgement still required |
 | `FC-200` | Unclassified polling failure |
 | `FC-201` | Protect communication failure or recovery |
-| `FC-202` | Plug communication or command failure |
+| `FC-202` | Plug communication or command failure, or communication recovery |
 | `FC-203` | Alert delivery failure |
 | `FC-204` | Persistent write failure |
 | `FC-205` | Restart refusal or degraded restart |
