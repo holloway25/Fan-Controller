@@ -5023,6 +5023,7 @@ def watts_loop():
     normal observations stop. Meter success is not required for that fallback,
     so a sensor outage cannot hide an already-running fan.
     """
+    global _oob_since, _off_draw_since
     last_issue = None
     issue_since = None
     relay_issue = None
@@ -5084,6 +5085,11 @@ def watts_loop():
                 if _stale_client(gen):
                     continue
                 with _state_lock:
+                    previous = _elapsed_clocks.get("watts_at")
+                    if (previous is not None and previous[0] == STATE["watts_at"]
+                            and acquired_mono - previous[1] > WATTS_STALE):
+                        # Start a new draw window with this fresh sample.
+                        _oob_since = _off_draw_since = None
                     STATE["watts"] = w
                     _stamp_elapsed_locked("watts_at", acquired_wall, acquired_mono)
                 sample_ok = w is not None

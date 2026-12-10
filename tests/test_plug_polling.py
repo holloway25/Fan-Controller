@@ -1,6 +1,7 @@
 """Polling cadence, no-hardware development interlock and safe diagnostics."""
 import os
 import sys
+from unittest.mock import patch
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import harness
 
@@ -512,6 +513,55 @@ def test_running_fan_recovers_from_plug_outage_then_detects_real_bad_draw():
         assert any(m.startswith('FC-202 Plug communication failed') for m in messages)
         assert messages.count('FC-202 Plug communication recovered') == 1
         assert not any(m.startswith('FC-002') for m in messages)
+
+
+def test_slow_successful_power_reply_breaks_both_draw_windows():
+    for relay_on in (True, False):
+        for delay, stop_at in ((10, 1035), (11, 1066)):
+            C = harness.load()
+            C.CFG['control']['mode'] = 'auto'
+            C.CFG['plug'].update(watts_enabled=True, watts_min=19, watts_max=27,
+                                 watts_off_max=1, watts_fault_seconds=30)
+            C.STATE.update(fan=relay_on, changed_at=900)
+            C._notify = lambda *args, **kwargs: None
+            clock = [1000.0]
+            wall_offset = [0]
+
+            class Plug:
+                on = relay_on
+                commands = []
+
+                def state(self):
+                    return self.on
+
+                def power_w(self):
+                    if clock[0] == 1025:
+                        clock[0] += delay
+                        wall_offset[0] = -600
+                    return 35 if self.on or not relay_on else 0
+
+                def set(self, on):
+                    self.commands.append((clock[0], on))
+                    self.on = on
+
+            plug = Plug()
+            C._client_snapshot = lambda: (None, plug, C._cfg_generation)
+
+            def sleep(seconds):
+                clock[0] += seconds
+                if clock[0] <= stop_at:
+                    assert not plug.commands
+                    assert C.STATE['fault'] is None
+                assert C.STATE['draw_loop_error'] is None
+                if clock[0] >= stop_at + seconds:
+                    C._stopping.set()
+
+            with patch.object(C.time, 'time', lambda: clock[0] + wall_offset[0]), \
+                 patch.object(C.time, 'monotonic', lambda: clock[0]), \
+                 patch.object(C.time, 'sleep', sleep):
+                C.watts_loop()
+            assert plug.commands == [(stop_at, False)], (relay_on, delay, plug.commands)
+            assert C.STATE['fault']['code'] == (C.FC_OVER_POWER if relay_on else C.FC_OFF_DRAW)
 
 
 if __name__ == '__main__':
